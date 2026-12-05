@@ -1,4 +1,4 @@
-export const API_URL = (import.meta.env.VITE_API_URL || 'https://shifty-carey-pentahydroxy.ngrok-free.dev').replace(/\/$/, '');
+export const API_URL = (import.meta.env.VITE_API_URL || 'https://fintrack-api.mibersduoanam.my.id').replace(/\/$/, '');
 
 export class ApiError extends Error {
   constructor(message, status, data) {
