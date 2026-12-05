@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dev-dist/
+.env
+.env.local
+.jwt_secret
+*.db
+*.db-shm
+*.db-wal
+*.exe
+api/backup/

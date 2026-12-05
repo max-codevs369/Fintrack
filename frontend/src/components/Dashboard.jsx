@@ -1,255 +1,314 @@
-import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
+import { faCircleNotch, faPlugCircleXmark, faRotateRight } from '@fortawesome/free-solid-svg-icons';
 
-const API = 'http://localhost:8080';
+import Header from './dashboard/Header';
+import Sidebar from './dashboard/Sidebar';
+import BottomNav from './dashboard/BottomNav';
+import HomeView from './dashboard/HomeView';
+import TransactionsView from './dashboard/TransactionsView';
+import ChartView from './dashboard/ChartView';
+import ImportPanel from './dashboard/ImportPanel';
+import SettingsView from './dashboard/SettingsView';
+import { BudgetView, GoalsView, RecurringView, WalletsView } from './dashboard/PlanViews';
+import { Sheet, ConfirmModal, Toast, inputCls } from './dashboard/Sheet';
+import {
+  TransactionModal, TransferModal, WalletModal, BudgetModal, GoalModal, AmountModal, RecurringModal, NotificationsPanel,
+} from './dashboard/Forms';
+import useFinance from '../hooks/useFinance';
+import { api, clearSession } from '../lib/api';
+import { disablePush } from '../lib/push';
+import { UIContext } from '../lib/ui';
+import { TABS, ALIASES } from '../lib/nav';
+import { rupiah, dateKey, todayISO, downloadFile, isTransfer, daysUntil } from '../lib/format';
 
-function formatRupiah(num) {
-  return new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(num);
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 }
 
-function formatTanggal(dateStr) {
-  return new Date(dateStr).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+function csvCell(v) {
+  const s = String(v ?? '');
+  return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
-
-const KATEGORI = {
-  pemasukan: ['Gaji', 'Freelance', 'Investasi', 'Bonus', 'Lainnya'],
-  pengeluaran: ['Makanan', 'Transportasi', 'Belanja', 'Tagihan', 'Kesehatan', 'Hiburan', 'Lainnya'],
-};
 
 export default function Dashboard() {
   const navigate = useNavigate();
-  const [summary, setSummary] = useState({ total_pemasukan: 0, total_pengeluaran: 0, saldo: 0 });
-  const [transactions, setTransactions] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [showModal, setShowModal] = useState(false);
-  const [form, setForm] = useState({ type: 'pemasukan', category: 'Gaji', description: '', amount: '', date: new Date().toISOString().split('T')[0] });
-  const [submitting, setSubmitting] = useState(false);
-  const [filterType, setFilterType] = useState('semua');
+  const [params, setParams] = useSearchParams();
+  const raw = params.get('tab') || 'home';
+  const tab = TABS.some(t => t.id === (ALIASES[raw] || raw)) ? (ALIASES[raw] || raw) : 'home';
+  const { data, loading, offline, patch, loadAll, refreshMoney, refreshNotifications } = useFinance();
+  const [hide, setHideState] = useState(() => localStorage.getItem('ft_hide') === '1');
+  const [toast, setToast] = useState(null);
+  const [txModal, setTxModal] = useState({ open: params.get('add') === '1', initial: null });
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [walletModal, setWalletModal] = useState({ open: false, initial: null });
+  const [budgetModal, setBudgetModal] = useState({ open: false, initial: null });
+  const [goalModal, setGoalModal] = useState({ open: false, initial: null });
+  const [amountModal, setAmountModal] = useState({ open: false, goal: null, withdraw: false });
+  const [recModal, setRecModal] = useState({ open: false, initial: null });
+  const [confirm, setConfirm] = useState(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
 
-  const token = localStorage.getItem('token');
+  const setHide = (v) => {
+    setHideState(v);
+    localStorage.setItem('ft_hide', v ? '1' : '0');
+  };
+  const ui = useMemo(() => ({ hide, money: (v) => (hide ? 'Rp•••••' : rupiah(v)) }), [hide]);
 
-  const authHeaders = {
-    'Content-Type': 'application/json',
-    'Authorization': `Bearer ${token}`,
+  const notify = useCallback((message, type = 'success') => {
+    setToast({ message, type, id: Date.now() });
+  }, []);
+  useEffect(() => {
+    if (!toast) return undefined;
+    const id = setTimeout(() => setToast(null), 3200);
+    return () => clearTimeout(id);
+  }, [toast]);
+
+  const navigateTo = useCallback((id) => {
+    setMenuOpen(false);
+    setParams(id === 'home' ? {} : { tab: id });
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [setParams]);
+
+  useEffect(() => {
+    if (params.get('add') === '1') {
+      const next = new URLSearchParams(params);
+      next.delete('add');
+      setParams(next, { replace: true });
+    }
+  }, [params, setParams]);
+
+  const goLogin = useCallback(() => navigate('/login', { replace: true }), [navigate]);
+  useEffect(() => {
+    window.addEventListener('ft:logout', goLogin);
+    return () => window.removeEventListener('ft:logout', goLogin);
+  }, [goLogin]);
+
+  const logout = async () => {
+    await disablePush().catch(() => {});
+    clearSession();
+    goLogin();
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem('token');
-    navigate('/login', { replace: true });
+  const run = async (fn, message) => {
+    const res = await fn();
+    await refreshMoney().catch(() => {});
+    if (message) notify(typeof message === 'function' ? message(res) : message);
+    return res;
   };
 
-  const fetchData = async () => {
-    setLoading(true);
+  const usedCategories = useMemo(() => {
+    const out = { pemasukan: new Set(), pengeluaran: new Set() };
+    data.transactions.forEach(t => !isTransfer(t) && out[t.type]?.add(t.category));
+    return { pemasukan: [...out.pemasukan], pengeluaran: [...out.pengeluaran] };
+  }, [data.transactions]);
+
+  const ask = (opts) => setConfirm(opts);
+  const doConfirm = async () => {
+    setConfirmBusy(true);
     try {
-      const [summaryRes, txRes] = await Promise.all([
-        fetch(`${API}/summary`, { headers: authHeaders }),
-        fetch(`${API}/transactions`, { headers: authHeaders }),
-      ]);
-      if (summaryRes.status === 401 || txRes.status === 401) {
-        handleLogout();
-        return;
-      }
-      const summaryData = await summaryRes.json();
-      const txData = await txRes.json();
-      setSummary(summaryData);
-      setTransactions(txData.transactions || []);
-    } catch {
-      setError('Gagal memuat data.');
+      await confirm.action();
+      setConfirm(null);
+    } catch (e) {
+      notify(e.message, 'error');
     } finally {
-      setLoading(false);
+      setConfirmBusy(false);
     }
   };
 
-  useEffect(() => { fetchData(); }, []);
+  const saveTx = (payload) => run(
+    () => (txModal.initial
+      ? api(`/transactions/${txModal.initial.id}`, { method: 'PUT', body: payload })
+      : api('/transactions', { method: 'POST', body: payload })),
+    txModal.initial ? 'Transaksi diperbarui.' : 'Transaksi dicatat.',
+  );
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    if (!form.amount || parseFloat(form.amount) <= 0) return;
-    setSubmitting(true);
-    try {
-      const res = await fetch(`${API}/transactions`, {
-        method: 'POST',
-        headers: authHeaders,
-        body: JSON.stringify({ ...form, amount: parseFloat(form.amount) }),
-      });
-      if (!res.ok) throw new Error('Gagal menyimpan');
-      setShowModal(false);
-      setForm({ type: 'pemasukan', category: 'Gaji', description: '', amount: '', date: new Date().toISOString().split('T')[0] });
-      fetchData();
-    } catch {
-      setError('Gagal menambah transaksi.');
-    } finally {
-      setSubmitting(false);
+  const deleteTx = (tx) => ask({
+    title: isTransfer(tx) ? 'Hapus transfer?' : 'Hapus transaksi?',
+    message: isTransfer(tx) ? 'Kedua sisi transfer akan dihapus dan saldo dompet kembali seperti semula.' : `${tx.description || tx.category} · ${rupiah(tx.amount)}`,
+    action: async () => {
+      await run(() => api(`/transactions/${tx.id}`, { method: 'DELETE' }), 'Transaksi dihapus.');
+      setTxModal({ open: false, initial: null });
+    },
+  });
+
+  const editTx = (tx) => (isTransfer(tx) ? deleteTx(tx) : setTxModal({ open: true, initial: tx }));
+
+  const exportTx = (rows, kind = 'xls') => {
+    if (!rows.length) { notify('Tidak ada transaksi untuk diekspor.', 'error'); return; }
+    const walletName = Object.fromEntries(data.wallets.map(w => [w.id, w.name]));
+    const stamp = todayISO();
+    if (kind === 'csv') {
+      const lines = [['Tanggal', 'Jenis', 'Kategori', 'Catatan', 'Dompet', 'Jumlah'].join(',')];
+      rows.forEach(t => lines.push([dateKey(t.date), isTransfer(t) ? 'transfer' : t.type, t.category, t.description, walletName[t.wallet_id] || '', t.type === 'pemasukan' ? t.amount : -t.amount].map(csvCell).join(',')));
+      downloadFile(`FinTrack_${stamp}.csv`, String.fromCharCode(0xfeff) + lines.join(String.fromCharCode(10)), 'text/csv;charset=utf-8');
+    } else {
+      const cell = 'border:1px solid #e2e8f0;padding:8px 12px;font-size:12px';
+      const body = rows.map(t => {
+        const inc = t.type === 'pemasukan';
+        return `<tr><td style="${cell}">${dateKey(t.date)}</td><td style="${cell}">${isTransfer(t) ? 'Transfer' : inc ? 'Pemasukan' : 'Pengeluaran'}</td><td style="${cell}">${escapeHtml(t.category)}</td><td style="${cell}">${escapeHtml(t.description || '-')}</td><td style="${cell}">${escapeHtml(walletName[t.wallet_id] || '-')}</td><td style="${cell};text-align:right;font-weight:bold;color:${inc ? '#059669' : '#e11d48'}">${inc ? '' : '-'}${t.amount}</td></tr>`;
+      }).join('');
+      const head = ['Tanggal', 'Jenis', 'Kategori', 'Catatan', 'Dompet', 'Jumlah'].map(h => `<th style="background:#0f172a;color:#fff;padding:10px 12px;font-size:11px">${h}</th>`).join('');
+      const html = `<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8"></head><body><table><tr><td colspan="6" style="font-size:18pt;font-weight:900;padding:12px 0">Laporan FinTrack · ${stamp}</td></tr><tr>${head}</tr>${body}</table></body></html>`;
+      downloadFile(`Laporan_FinTrack_${stamp}.xls`, html, 'application/vnd.ms-excel;charset=utf-8');
     }
+    notify('Laporan diunduh.');
   };
 
-  const handleDelete = async (id) => {
-    if (!confirm('Hapus transaksi ini?')) return;
-    try {
-      await fetch(`${API}/transactions/${id}`, { method: 'DELETE', headers: authHeaders });
-      fetchData();
-    } catch {
-      setError('Gagal menghapus.');
-    }
+  const saveWallet = (payload) => run(
+    () => (walletModal.initial ? api(`/wallets/${walletModal.initial.id}`, { method: 'PUT', body: payload }) : api('/wallets', { method: 'POST', body: payload })),
+    'Dompet disimpan.',
+  );
+
+  const deleteWallet = (w) => {
+    const others = data.wallets.filter(x => x.id !== w.id);
+    if (w.count > 0 && others.length === 0) { notify('Buat dompet lain dulu untuk menampung transaksinya.', 'error'); return; }
+    let target = others[0]?.id;
+    ask({
+      title: `Hapus ${w.name}?`,
+      message: w.count > 0 ? `${w.count} transaksi di dompet ini akan dipindahkan ke:` : 'Dompet ini belum punya transaksi.',
+      extra: w.count > 0 && (
+        <select className={`${inputCls} mb-4`} defaultValue={target} onChange={e => { target = Number(e.target.value); }} aria-label="Dompet tujuan">
+          {others.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
+        </select>
+      ),
+      action: () => run(() => api(`/wallets/${w.id}`, { method: 'DELETE', body: w.count > 0 ? { move_to: target } : undefined }), 'Dompet dihapus.'),
+    });
   };
 
-  const filteredTx = filterType === 'semua' ? transactions : transactions.filter(t => t.type === filterType);
+  const payRecurring = (r) => run(() => api(`/recurring/${r.id}/pay`, { method: 'POST' }), res => res.message).then(res => patch({ recurring: res.recurring })).catch(e => notify(e.message, 'error'));
+  const toggleRecurring = (r) => api(`/recurring/${r.id}`, { method: 'PUT', body: { ...r, active: !r.active } })
+    .then(res => { patch({ recurring: res.recurring }); notify(r.active ? 'Tagihan dijeda.' : 'Tagihan diaktifkan lagi.'); })
+    .catch(e => notify(e.message, 'error'));
+
+  const openNotifications = () => {
+    setNotifOpen(true);
+    if (data.unread > 0) setTimeout(() => api('/notifications/read', { method: 'POST' }).then(() => refreshNotifications()).catch(() => {}), 1500);
+  };
+  const openNotification = (n) => {
+    setNotifOpen(false);
+    const url = new URL(n.url || '/dashboard', window.location.origin);
+    if (url.searchParams.get('add') === '1') setTxModal({ open: true, initial: null });
+    navigateTo(url.searchParams.get('tab') || 'home');
+  };
+
+  const openTransfer = () => {
+    if (data.wallets.length >= 2) {
+      setTransferOpen(true);
+      return;
+    }
+    notify('Tambah dompet kedua dulu untuk transfer.', 'error');
+    setWalletModal({ open: true, initial: null });
+  };
+
+  const dueCount = data.recurring.filter(r => r.active && daysUntil(r.next_date) <= 0 && !r.auto_create).length;
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-slate-50">
+        <FontAwesomeIcon icon={faCircleNotch} spin className="text-3xl text-emerald-500" />
+        <p className="text-sm font-bold text-slate-600">Menyiapkan FinTrack...</p>
+      </div>
+    );
+  }
+
+  if (!data.user) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
+        <div className="bg-white rounded-3xl shadow-xl p-8 max-w-sm text-center">
+          <span className="h-16 w-16 mx-auto rounded-2xl bg-rose-100 text-rose-500 flex items-center justify-center text-2xl"><FontAwesomeIcon icon={faPlugCircleXmark} /></span>
+          <h1 className="text-lg font-black text-slate-900 mt-4">Server sedang offline</h1>
+          <p className="text-sm text-slate-500 mt-1">Server FinTrack belum menyala. Coba lagi beberapa saat lagi.</p>
+          <button type="button" onClick={loadAll} className="mt-5 w-full py-3 rounded-2xl bg-slate-900 text-white text-sm font-bold flex items-center justify-center gap-2"><FontAwesomeIcon icon={faRotateRight} /> Coba lagi</button>
+          <button type="button" onClick={logout} className="mt-2 w-full py-3 rounded-2xl text-sm font-bold text-slate-600">Keluar</button>
+        </div>
+      </div>
+    );
+  }
+
+  const views = {
+    home: <HomeView data={data} go={navigateTo} onAdd={() => setTxModal({ open: true, initial: null })} onEdit={editTx}
+      onTransfer={openTransfer}
+      onExport={() => exportTx(data.transactions, 'xls')} onPay={payRecurring} />,
+    transactions: <TransactionsView transactions={data.transactions} wallets={data.wallets} onEdit={editTx} onExport={exportTx} onAdd={() => setTxModal({ open: true, initial: null })} />,
+    charts: <ChartView transactions={data.transactions} />,
+    budget: <BudgetView budgets={data.budgets} onAdd={() => setBudgetModal({ open: true, initial: null })} onEdit={b => setBudgetModal({ open: true, initial: b })}
+      onDelete={b => ask({ title: `Hapus anggaran ${b.category}?`, message: 'Transaksinya tetap aman.', action: () => api(`/budgets/${b.id}`, { method: 'DELETE' }).then(res => { patch({ budgets: res.budgets }); notify('Anggaran dihapus.'); }) })} />,
+    goals: <GoalsView goals={data.goals} onAdd={() => setGoalModal({ open: true, initial: null })} onEdit={g => setGoalModal({ open: true, initial: g })}
+      onDelete={g => ask({ title: `Hapus target ${g.name}?`, message: 'Catatan tabungan untuk target ini ikut terhapus.', action: () => api(`/goals/${g.id}`, { method: 'DELETE' }).then(res => { patch({ goals: res.goals }); notify('Target dihapus.'); }) })}
+      onDeposit={g => setAmountModal({ open: true, goal: g, withdraw: false })} onWithdraw={g => setAmountModal({ open: true, goal: g, withdraw: true })} />,
+    recurring: <RecurringView recurring={data.recurring} wallets={data.wallets} onAdd={() => setRecModal({ open: true, initial: null })} onEdit={r => setRecModal({ open: true, initial: r })}
+      onDelete={r => ask({ title: `Hapus ${r.name}?`, message: 'Transaksi yang sudah tercatat tidak ikut terhapus.', action: () => api(`/recurring/${r.id}`, { method: 'DELETE' }).then(res => { patch({ recurring: res.recurring }); notify('Tagihan dihapus.'); }) })}
+      onPay={payRecurring} onToggle={toggleRecurring} />,
+    wallets: <WalletsView wallets={data.wallets} onAdd={() => setWalletModal({ open: true, initial: null })} onEdit={w => setWalletModal({ open: true, initial: w })} onDelete={deleteWallet} onTransfer={() => setTransferOpen(true)} />,
+    import: <ImportPanel wallets={data.wallets} navigateTo={navigateTo} onDone={refreshMoney} notify={notify} />,
+    settings: <SettingsView user={data.user} hide={hide} setHide={setHide} notify={notify} onUserChange={user => patch({ user })} reload={loadAll}
+      onExportAll={() => exportTx(data.transactions, 'csv')} onLogout={logout} onDeleted={() => { clearSession(); navigate('/register', { replace: true }); }} />,
+  };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800">
-      {/* Navbar */}
-      <nav className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3 sticky top-0 z-20 shadow-sm">
-        <div className="max-w-5xl mx-auto flex justify-between items-center">
-          <div className="flex items-center gap-2">
-            <div className="h-8 w-8 bg-emerald-600 rounded-lg flex items-center justify-center text-white text-base">💰</div>
-            <span className="font-bold text-lg text-slate-900">FinTrack</span>
-          </div>
-          <button onClick={handleLogout} className="text-sm text-slate-500 hover:text-rose-600 font-medium transition px-3 py-1.5 rounded-lg hover:bg-rose-50">
-            Keluar
-          </button>
-        </div>
-      </nav>
-
-      <main className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-6">
-        {error && (
-          <div className="bg-rose-50 text-rose-700 border border-rose-100 px-4 py-3 rounded-xl text-sm font-medium">
-            ⚠️ {error}
+    <UIContext.Provider value={ui}>
+      <div className="min-h-screen bg-slate-50 font-sans">
+        <Header user={data.user} unread={data.unread} hide={hide} setHide={setHide} onAdd={() => setTxModal({ open: true, initial: null })}
+          onBell={openNotifications} onSettings={() => navigateTo('settings')} onLogout={logout} />
+        {offline && (
+          <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 flex items-center justify-center gap-3 text-xs font-bold text-amber-800" role="status">
+            <FontAwesomeIcon icon={faPlugCircleXmark} /> Server sedang offline. Data mungkin belum terbaru.
+            <button type="button" onClick={loadAll} className="underline">Coba lagi</button>
           </div>
         )}
-
-        {/* Summary Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="bg-gradient-to-br from-emerald-500 to-teal-600 text-white p-5 rounded-2xl shadow-md shadow-emerald-100">
-            <p className="text-xs font-semibold opacity-75 uppercase tracking-wider">Total Pemasukan</p>
-            <p className="text-2xl font-bold mt-1">{loading ? '...' : formatRupiah(summary.total_pemasukan)}</p>
-          </div>
-          <div className="bg-gradient-to-br from-rose-500 to-pink-600 text-white p-5 rounded-2xl shadow-md shadow-rose-100">
-            <p className="text-xs font-semibold opacity-75 uppercase tracking-wider">Total Pengeluaran</p>
-            <p className="text-2xl font-bold mt-1">{loading ? '...' : formatRupiah(summary.total_pengeluaran)}</p>
-          </div>
-          <div className={`p-5 rounded-2xl shadow-md text-white ${summary.saldo >= 0 ? 'bg-gradient-to-br from-blue-500 to-indigo-600 shadow-blue-100' : 'bg-gradient-to-br from-orange-500 to-amber-600 shadow-orange-100'}`}>
-            <p className="text-xs font-semibold opacity-75 uppercase tracking-wider">Saldo</p>
-            <p className="text-2xl font-bold mt-1">{loading ? '...' : formatRupiah(summary.saldo)}</p>
-          </div>
+        <div className="flex">
+          <Sidebar activeTab={tab} navigateTo={navigateTo} handleLogout={logout} badges={{ recurring: dueCount }} />
+          <main className="flex-1 min-w-0 px-4 sm:px-6 pt-5 pb-28 md:pb-10">
+            <div className="max-w-4xl mx-auto animate-fade" key={tab}>{views[tab]}</div>
+          </main>
         </div>
+        <BottomNav activeTab={tab} navigateTo={navigateTo} onAdd={() => setTxModal({ open: true, initial: null })} onMenu={() => setMenuOpen(true)}
+          menuActive={!['home', 'transactions', 'charts'].includes(tab)} badge={dueCount} />
 
-        {/* Transactions Section */}
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-100 flex flex-col sm:flex-row gap-3 sm:items-center justify-between">
-            <h2 className="font-bold text-slate-900 text-base">Riwayat Transaksi</h2>
-            <div className="flex gap-2 flex-wrap">
-              {['semua', 'pemasukan', 'pengeluaran'].map(f => (
-                <button key={f} onClick={() => setFilterType(f)}
-                  className={`px-3 py-1 rounded-full text-xs font-semibold transition capitalize ${filterType === f ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>
-                  {f}
-                </button>
-              ))}
-              <button onClick={() => setShowModal(true)}
-                className="ml-auto sm:ml-0 px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-full transition shadow-sm shadow-emerald-100">
-                + Tambah
+        <Sheet show={menuOpen} onClose={() => setMenuOpen(false)} title="Menu" size="max-w-md">
+          <div className="grid grid-cols-3 gap-2">
+            {TABS.map(t => (
+              <button key={t.id} type="button" onClick={() => navigateTo(t.id)} aria-current={tab === t.id ? 'page' : undefined}
+                className={`relative flex flex-col items-center gap-2 py-4 rounded-2xl border-2 ${tab === t.id ? 'border-emerald-300 bg-emerald-50 text-emerald-700' : 'border-slate-100 text-slate-700'}`}>
+                <FontAwesomeIcon icon={t.icon} className="text-lg" />
+                <span className="text-[11px] font-bold">{t.label}</span>
+                {t.id === 'recurring' && dueCount > 0 && <span className="absolute top-2 right-2 h-5 min-w-5 px-1 rounded-full bg-rose-500 text-white text-[10px] font-black flex items-center justify-center">{dueCount}</span>}
               </button>
-            </div>
+            ))}
           </div>
+        </Sheet>
 
-          {loading ? (
-            <div className="py-16 text-center text-slate-400 text-sm animate-pulse">Memuat data...</div>
-          ) : filteredTx.length === 0 ? (
-            <div className="py-16 text-center text-slate-400">
-              <p className="text-3xl mb-2">📭</p>
-              <p className="text-sm font-medium">Belum ada transaksi</p>
-              <p className="text-xs mt-1">Tekan "+ Tambah" untuk mencatat transaksi baru</p>
-            </div>
-          ) : (
-            <ul className="divide-y divide-slate-100">
-              {filteredTx.map(tx => (
-                <li key={tx.id} className="flex items-center gap-3 px-5 py-3.5 hover:bg-slate-50 transition group">
-                  <div className={`h-9 w-9 rounded-xl flex items-center justify-center text-base flex-shrink-0 ${tx.type === 'pemasukan' ? 'bg-emerald-100' : 'bg-rose-100'}`}>
-                    {tx.type === 'pemasukan' ? '⬆️' : '⬇️'}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-semibold text-slate-800 truncate">{tx.description || tx.category}</p>
-                    <p className="text-xs text-slate-400">{tx.category} · {formatTanggal(tx.date)}</p>
-                  </div>
-                  <div className="text-right flex-shrink-0">
-                    <p className={`text-sm font-bold ${tx.type === 'pemasukan' ? 'text-emerald-600' : 'text-rose-500'}`}>
-                      {tx.type === 'pemasukan' ? '+' : '-'}{formatRupiah(tx.amount)}
-                    </p>
-                    <button onClick={() => handleDelete(tx.id)}
-                      className="text-xs text-slate-300 hover:text-rose-500 transition opacity-0 group-hover:opacity-100 mt-0.5">
-                      Hapus
-                    </button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </main>
-
-      {/* Modal Tambah Transaksi */}
-      {showModal && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6 animate-fade-in">
-            <div className="flex justify-between items-center mb-5">
-              <h3 className="text-base font-bold text-slate-900">Tambah Transaksi</h3>
-              <button onClick={() => setShowModal(false)} className="text-slate-400 hover:text-slate-600 text-lg leading-none">&times;</button>
-            </div>
-            <form onSubmit={handleSubmit} className="space-y-4">
-              {/* Tipe */}
-              <div>
-                <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1.5">Tipe</label>
-                <div className="grid grid-cols-2 gap-2">
-                  {['pemasukan', 'pengeluaran'].map(t => (
-                    <button key={t} type="button" onClick={() => setForm({ ...form, type: t, category: KATEGORI[t][0] })}
-                      className={`py-2 rounded-xl text-sm font-semibold transition capitalize ${form.type === t ? (t === 'pemasukan' ? 'bg-emerald-600 text-white' : 'bg-rose-500 text-white') : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>
-                      {t === 'pemasukan' ? '⬆️ Pemasukan' : '⬇️ Pengeluaran'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              {/* Kategori */}
-              <div>
-                <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1.5">Kategori</label>
-                <select value={form.category} onChange={e => setForm({ ...form, category: e.target.value })}
-                  className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400 focus:border-emerald-400 transition">
-                  {KATEGORI[form.type].map(k => <option key={k}>{k}</option>)}
-                </select>
-              </div>
-              {/* Deskripsi */}
-              <div>
-                <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1.5">Deskripsi (opsional)</label>
-                <input type="text" value={form.description} onChange={e => setForm({ ...form, description: e.target.value })}
-                  placeholder="Contoh: Gaji bulan Juni"
-                  className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400 focus:border-emerald-400 transition" />
-              </div>
-              {/* Jumlah */}
-              <div>
-                <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1.5">Jumlah (Rp)</label>
-                <input type="number" value={form.amount} onChange={e => setForm({ ...form, amount: e.target.value })}
-                  placeholder="0" min="1" required
-                  className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400 focus:border-emerald-400 transition" />
-              </div>
-              {/* Tanggal */}
-              <div>
-                <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1.5">Tanggal</label>
-                <input type="date" value={form.date} onChange={e => setForm({ ...form, date: e.target.value })}
-                  className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400 focus:border-emerald-400 transition" />
-              </div>
-              <div className="flex gap-2 pt-1">
-                <button type="button" onClick={() => setShowModal(false)}
-                  className="flex-1 py-2.5 rounded-xl text-sm font-semibold bg-slate-100 text-slate-600 hover:bg-slate-200 transition">
-                  Batal
-                </button>
-                <button type="submit" disabled={submitting}
-                  className="flex-1 py-2.5 rounded-xl text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 transition shadow-sm">
-                  {submitting ? 'Menyimpan...' : 'Simpan'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-    </div>
+        <TransactionModal show={txModal.open} initial={txModal.initial} onClose={() => setTxModal({ open: false, initial: null })} wallets={data.wallets}
+          usedCategories={usedCategories} onSubmit={saveTx} onDelete={deleteTx} />
+        <TransferModal show={transferOpen} onClose={() => setTransferOpen(false)} wallets={data.wallets}
+          onSubmit={payload => run(() => api('/transfers', { method: 'POST', body: payload }), 'Transfer dicatat.')} />
+        <WalletModal show={walletModal.open} initial={walletModal.initial} onClose={() => setWalletModal({ open: false, initial: null })} onSubmit={saveWallet} />
+        <BudgetModal show={budgetModal.open} initial={budgetModal.initial} categories={usedCategories.pengeluaran} onClose={() => setBudgetModal({ open: false, initial: null })}
+          onSubmit={payload => api('/budgets', { method: 'POST', body: payload }).then(res => { patch({ budgets: res.budgets }); notify('Anggaran disimpan.'); refreshNotifications(); })} />
+        <GoalModal show={goalModal.open} initial={goalModal.initial} onClose={() => setGoalModal({ open: false, initial: null })}
+          onSubmit={payload => (goalModal.initial ? api(`/goals/${goalModal.initial.id}`, { method: 'PUT', body: payload }) : api('/goals', { method: 'POST', body: payload }))
+            .then(res => { patch({ goals: res.goals }); notify('Target disimpan.'); })} />
+        <AmountModal show={amountModal.open} goal={amountModal.goal} withdraw={amountModal.withdraw} onClose={() => setAmountModal({ open: false, goal: null, withdraw: false })}
+          onSubmit={amount => api(`/goals/${amountModal.goal.id}/deposit`, { method: 'POST', body: { amount } }).then(res => {
+            patch({ goals: res.goals });
+            const g = res.goals.find(x => x.id === amountModal.goal.id);
+            notify(g?.achieved_at && !amountModal.goal.achieved_at ? `🎉 Target ${g.name} tercapai!` : amount > 0 ? 'Tabungan ditambahkan.' : 'Dana diambil.');
+            refreshNotifications();
+          })} />
+        <RecurringModal show={recModal.open} initial={recModal.initial} wallets={data.wallets} onClose={() => setRecModal({ open: false, initial: null })}
+          onSubmit={payload => (recModal.initial ? api(`/recurring/${recModal.initial.id}`, { method: 'PUT', body: payload }) : api('/recurring', { method: 'POST', body: payload }))
+            .then(res => { patch({ recurring: res.recurring }); notify('Tagihan disimpan.'); })} />
+        <NotificationsPanel show={notifOpen} onClose={() => setNotifOpen(false)} items={data.notifications} unread={data.unread}
+          onReadAll={() => api('/notifications/read', { method: 'POST' }).then(refreshNotifications)} onOpen={openNotification} />
+        <ConfirmModal show={!!confirm} title={confirm?.title} message={confirm?.message} busy={confirmBusy} onCancel={() => setConfirm(null)} onConfirm={doConfirm}>
+          {confirm?.extra}
+        </ConfirmModal>
+        <Toast toast={toast} />
+      </div>
+    </UIContext.Provider>
   );
 }
