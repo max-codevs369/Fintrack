@@ -3,16 +3,13 @@
 Aplikasi pencatatan keuangan pribadi: pemasukan, pengeluaran, dompet, transfer, anggaran, target tabungan, tagihan rutin, insight bulanan, dan notifikasi push.
 
 - `frontend/` React 19 + Vite + Tailwind 4, PWA dengan service worker untuk push. Dideploy ke Netlify.
-- `api/` Go (Gin + GORM + SQLite). Berjalan di laptop lewat pm2 dan diekspos dengan ngrok.
+- `api/` Go (Gin + GORM). Produksi berjalan di VPS (systemd `fintrack-api` di balik nginx) di https://fintrack-api.mibersduoanam.my.id dengan database PostgreSQL Neon.
 
-## Menjalankan API
+## API
 
-1. Salin `api/.env.example` menjadi `api/.env`, lalu isi `SMTP_USER` dan `SMTP_PASS` (app password Gmail) untuk email lupa sandi.
-2. Jalankan `powershell -ExecutionPolicy Bypass -File jalankan.ps1` dari folder ini. Skrip membangun API, menjalankannya di pm2 (`FintrackAPI`), dan menyalakan tunnel ngrok (`ngrok-tunnel`).
-
-`JWT_SECRET` dan kunci VAPID untuk push dibuat otomatis saat pertama kali berjalan. Database `api/auth.db` tidak ikut ke git.
-
-Tes API: `cd api && go test ./...`
+- Perbarui server: `powershell -ExecutionPolicy Bypass -File api/deploy/deploy.ps1`
+- Jalankan lokal: salin `api/.env.example` ke `api/.env`, lalu `cd api && go run .` (tanpa `DATABASE_URL` memakai SQLite).
+- Tes: `cd api && go test ./...`
 
 ## Frontend
 
@@ -22,7 +19,7 @@ npm install
 npm run dev
 ```
 
-Alamat API diatur lewat `VITE_API_URL` (bawaan: domain ngrok).
+Alamat API diatur lewat `VITE_API_URL` (bawaan: https://fintrack-api.mibersduoanam.my.id). Netlify membangun frontend dari repo `frontend-fintrack`.
 
 ## Fitur
 
