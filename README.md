@@ -31,3 +31,7 @@ Alamat API diatur lewat `VITE_API_URL` (bawaan: https://fintrack-api.mibersduoan
 - Skor kesehatan keuangan, prediksi pengeluaran akhir bulan, streak, hari tanpa pengeluaran, kalender pengeluaran
 - Notifikasi push, pengingat harian, dan rekap mingguan
 - Mode privasi untuk menyembunyikan nominal
+
+## Lisensi
+
+Kode ini dirilis dengan [Lisensi MIT](LICENSE). Kamu bebas memakai, mengubah, dan membagikannya, asal pemberitahuan hak cipta di file `LICENSE` tetap disertakan.
